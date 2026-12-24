@@ -22,20 +22,20 @@ These are historical **reanalysis estimates**, not future forecasts or direct re
 
 ```mermaid
 flowchart LR
-    A[Open-Meteo archive API] --> B[Extract response]
-    B --> C[Save original JSON text]
-    B --> D[Parsed dictionary]
-    D --> E[Validate and transform]
-    F[Saved JSON file] --> G[Read and parse]
-    G --> E
-    E --> H[stg.daily_weather]
-    H --> K[Upsert procedure]
-    K --> I[dbo.daily_weather]
-    I --> Q[Quality check]
-    I --> J[Views and analytical SQL]
+    C["City list and last loaded dates"] --> P["Choose dates per city"]
+    P --> A["Open-Meteo API with retries"]
+    A --> R["Save raw JSON"]
+    R --> E["Validate and transform"]
+    F["Saved JSON file"] -->|"--raw-file"| E
+    E --> H["stg.daily_weather"]
+    H --> K["Upsert procedure"]
+    K --> I["dbo.daily_weather"]
+    I --> Q["Quality check"]
+    I --> J["Views"]
+    K -.-> L["dbo.pipeline_run log"]
 ```
 
-The pipeline saves the raw response before record validation. It then converts the parallel daily lists into dictionaries containing a Python `date` and numeric measurements. Each city is loaded into a staging table, then a stored procedure updates changed rows and inserts new ones in one transaction.
+For each city, the pipeline looks up the last loaded date and requests only the days it needs. It saves the raw response before record validation. It then converts the parallel daily lists into dictionaries containing a Python `date` and numeric measurements. Each city is loaded into a staging table, then a stored procedure updates changed rows and inserts new ones in one transaction.
 
 ## Project structure
 
@@ -64,7 +64,8 @@ The pipeline saves the raw response before record validation. It then converts t
 │   └── analytics.sql            # January analytical queries
 ├── tests/
 │   ├── fixtures/cairo_week.json # Fixed response for January 1–7, 2026
-│   └── test_transform.py        # Four repeatable transformation tests
+│   ├── test_dates.py            # Start-date and end-date rules
+│   └── test_transform.py        # Transformation and validation
 ├── data/raw/                    # Runtime responses; excluded from Git
 └── logs/pipeline.log            # Appended execution log; excluded from Git
 ```
@@ -219,7 +220,7 @@ EXEC dbo.usp_check_daily_weather;
 
 ## Logs and errors
 
-Pipeline logs go to the terminal and append to `logs/pipeline.log`. They include the period, source, raw path, transformation count, loading counters, and success or failure. Importing modules alone does not configure logging or start the pipeline.
+Pipeline logs go to the terminal and append to `logs/pipeline.log`. They include each city's period, raw path, loading counters, and success or failure. Importing modules alone does not configure logging or start the pipeline.
 
 Raw filename timestamps use UTC (`Z`). Logging timestamps use the execution machine's local time by default, so these displayed times can differ.
 
@@ -243,17 +244,18 @@ Run the automated tests without API or SQL Server access:
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-The four persistent tests cover a valid week (row count and a mapped measurement), missing measurement, unequal list lengths, and duplicate date. Each test reloads the fixture in `setUp()` so test mutations are isolated.
+The 11 tests cover:
 
-Additional checks were performed during development, but are not a persistent integration-test suite:
+- **Dates:** a new city starts on 2021-01-01, a loaded city starts 7 days before its last date, `--start-date` and `--end-date` override the defaults, and a start after the end is rejected.
+- **Transformation:** a valid week, a missing measurement, unequal list lengths, and a duplicate date.
 
-- Compared every January SQL date and measurement with the saved monthly response: all 31 records matched.
-- Ran the pipeline twice in a row: neither run added a row.
-- Used a unique temporary test city to verify first load, overlapping periods, and repeated-load counters.
-- Forced a mid-batch CHECK failure and verified rollback left no new partial batch; removed temporary test rows afterward.
-- Verified connection-failure logging through simulation and a missing-file pipeline run exiting with code `1`.
+These checks were run by hand against SQL Server and are not part of the automated tests:
 
-Setup was also verified in a newly created Python virtual environment with dependencies installed from `requirements.txt`, and a new temporary database on the existing SQL Server instance. The schema created the table, a saved monthly response inserted 31 records, replay skipped all 31, and all analytical queries executed. The temporary database was removed afterward. A different computer still needs its own SQL Server, driver, permissions, and `.env` configuration; that separate-machine installation has not been tested.
+- Running the pipeline twice in a row added no rows.
+- A changed value updated one row; an invalid row rolled back the whole city.
+- Failed loads stayed in `dbo.pipeline_run` after the rollback.
+- The quality check caught duplicates, NULLs, a minimum above the maximum, and missing days.
+- The setup steps worked from a new clone, a new Python environment, and an empty database on the same computer. Setup on a different computer has not been tested.
 
 ## SQL analysis
 
@@ -263,7 +265,93 @@ Setup was also verified in a newly created Python virtual environment with depen
 | `dbo.vw_monthly_city_ranking` | Cities ranked each month by average daily maximum; 1 is the hottest |
 | `dbo.vw_rolling_7_day_average` | 7-day rolling averages per city; NULL for a city's first six days |
 
-Connect your SQL client to `WeatherETL` and run `sql/analytics.sql`. It contains:
+The results below are real, from 2026-12-24. Later source revisions can change them slightly.
+
+### Rows loaded
+
+```sql
+SELECT COUNT(*) AS total_rows, COUNT(DISTINCT city_code) AS cities,
+       MIN(weather_date) AS first_date, MAX(weather_date) AS last_date
+FROM dbo.daily_weather;
+```
+
+| total_rows | cities | first_date | last_date |
+|---|---|---|---|
+| 21770 | 10 | 2021-01-01 | 2026-12-17 |
+
+### Monthly averages
+
+```sql
+SELECT month_start, days_count, avg_max_c, avg_min_c, total_precipitation_mm
+FROM dbo.vw_monthly_weather
+WHERE city_code = 'cairo' AND month_start >= '2026-07-01'
+ORDER BY month_start;
+```
+
+| month_start | days_count | avg_max_c | avg_min_c | total_precipitation_mm |
+|---|---|---|---|---|
+| 2026-07-01 | 31 | 36.51 | 23.80 | 0.00 |
+| 2026-08-01 | 31 | 36.73 | 24.42 | 0.00 |
+| 2026-09-01 | 30 | 34.20 | 22.74 | 0.00 |
+| 2026-10-01 | 31 | 29.38 | 18.85 | 0.00 |
+| 2026-11-01 | 30 | 26.53 | 15.50 | 0.30 |
+| 2026-12-01 | 17 | 19.43 | 10.71 | 2.70 |
+
+### Hottest cities in August 2026
+
+```sql
+SELECT heat_rank, city_code, avg_max_c
+FROM dbo.vw_monthly_city_ranking
+WHERE month_start = '2026-08-01'
+ORDER BY heat_rank;
+```
+
+| heat_rank | city_code | avg_max_c |
+|---|---|---|
+| 1 | aswan | 41.78 |
+| 2 | luxor | 40.15 |
+| 3 | sharm_el_sheikh | 39.59 |
+| 4 | asyut | 38.72 |
+| 5 | suez | 37.13 |
+| 6 | cairo | 36.73 |
+| 7 | port_said | 35.49 |
+| 8 | hurghada | 35.03 |
+| 9 | alexandria | 32.19 |
+| 10 | marsa_matruh | 31.31 |
+
+### 7-day rolling average
+
+```sql
+SELECT TOP (5) weather_date, temperature_max_c, avg_max_7d_c, avg_min_7d_c
+FROM dbo.vw_rolling_7_day_average
+WHERE city_code = 'cairo'
+ORDER BY weather_date DESC;
+```
+
+| weather_date | temperature_max_c | avg_max_7d_c | avg_min_7d_c |
+|---|---|---|---|
+| 2026-12-17 | 19.00 | 19.24 | 9.63 |
+| 2026-12-16 | 15.90 | 19.36 | 9.74 |
+| 2026-12-15 | 19.20 | 19.49 | 9.70 |
+| 2026-12-14 | 19.00 | 19.20 | 9.51 |
+| 2026-12-13 | 20.50 | 19.04 | 9.46 |
+
+### Quality check
+
+```sql
+EXEC dbo.usp_check_daily_weather;
+```
+
+| check_name | problem_count | result |
+|---|---|---|
+| duplicates | 0 | pass |
+| nulls | 0 | pass |
+| min_above_max | 0 | pass |
+| missing_days | 0 | pass |
+
+### Cairo in January 2026
+
+`sql/analytics.sql` contains:
 
 1. Daily row count for Cairo during January 2026.
 2. Hottest date(s) using `TOP (1) WITH TIES`.
@@ -273,7 +361,7 @@ Connect your SQL client to `WeatherETL` and run `sql/analytics.sql`. It contains
 
 The average is the average of **daily maxima**, not mean daily temperature. `LAG` computes the predecessor in ascending date order; the current query displays rows in descending date order. January 1 has a NULL difference because there is no preceding row within the filtered period. City/date filters are applied before ranking.
 
-Verified development-database results:
+Results:
 
 | Metric | Result |
 |---|---|
@@ -283,7 +371,7 @@ Verified development-database results:
 | Average daily maximum | 21.548387 °C |
 | Total precipitation | 0.10 mm |
 
-These results describe the preserved development data; a later source revision may differ. Loading these dates again updates any values the source has revised.
+Loading these dates again updates any values the source has revised.
 
 ## Troubleshooting
 
