@@ -20,59 +20,39 @@ def get_last_loaded_dates(connection_string):
     finally:
         connection.close()
 
-def load_weather_records(records, connection_string):
-    sql = """
-    INSERT INTO dbo.daily_weather ( city_code, weather_date, temperature_max_c, temperature_min_c, precipitation_mm ) VALUES (?, ?, ?, ?, ?);
-        """
-
-    connection = None
-    cursor = None
+def stage_records(records, connection_string):
+    """Clear stg.daily_weather, then fill it with one city's records."""
+    # autocommit: the stored procedure manages its own transaction.
+    connection = pyodbc.connect(connection_string, timeout=10, autocommit=True)
     try:
-        logger.info("Loading started: %s records", len(records))
-        connection = pyodbc.connect(connection_string, timeout=10)
         cursor = connection.cursor()
-        inserted_count = 0
-        skipped_count = 0
-        for record in records:
-            cursor.execute("""SELECT 1 FROM dbo.daily_weather WHERE city_code = ? AND weather_date = ?; """,
-            record["city_code"], record["weather_date"],)
-            
-            existing_row = cursor.fetchone()
-            if existing_row is not None:
-                skipped_count += 1
-                continue
-            
-            values = (
-            record["city_code"],
-            record["weather_date"],
-            record["temperature_max_c"],
-            record["temperature_min_c"],
-            record["precipitation_mm"],
-            )
-            cursor.execute(sql, values)
-            inserted_count += 1
-        connection.commit()
-        logger.info(
-            "Loading completed: inserted=%s, skipped=%s",
-             inserted_count, skipped_count, ) 
-
-        return {
-            "inserted": inserted_count,
-            "skipped": skipped_count,
-        }
-        
-    except Exception:
-        if connection is not None:
-            connection.rollback()
-        logger.exception("Loading failed")
-        raise
+        cursor.execute("TRUNCATE TABLE stg.daily_weather;")
+        cursor.fast_executemany = True
+        cursor.executemany(
+            """INSERT INTO stg.daily_weather
+               (city_code, weather_date, temperature_max_c, temperature_min_c, precipitation_mm)
+               VALUES (?, ?, ?, ?, ?);""",
+            [(r["city_code"], r["weather_date"], r["temperature_max_c"],
+              r["temperature_min_c"], r["precipitation_mm"]) for r in records],
+        )
     finally:
-        try:
-            if cursor is not None:
-                cursor.close()
-        finally:
-            if connection is not None:
-                connection.close()
+        connection.close()
+
+def upsert_staged(connection_string):
+    """Run the upsert procedure and return its inserted and updated counts."""
+    connection = pyodbc.connect(connection_string, timeout=10, autocommit=True)
+    try:
+        row = connection.cursor().execute("EXEC dbo.usp_upsert_daily_weather;").fetchone()
+        return {"inserted": row.inserted, "updated": row.updated}
+    finally:
+        connection.close()
+
+def load_weather_records(records, connection_string):
+    stage_records(records, connection_string)
+    result = {"received": len(records), **upsert_staged(connection_string)}
+    logger.info("Loading completed: received=%s, inserted=%s, updated=%s",
+                result["received"], result["inserted"], result["updated"])
+    return result
 
 if __name__ == "__main__":
     

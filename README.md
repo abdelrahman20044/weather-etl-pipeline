@@ -28,12 +28,13 @@ flowchart LR
     D --> E[Validate and transform]
     F[Saved JSON file] --> G[Read and parse]
     G --> E
-    E --> H[Parameterized SQL loading]
-    H --> I[SQL Server]
+    E --> H[stg.daily_weather]
+    H --> K[Upsert procedure]
+    K --> I[dbo.daily_weather]
     I --> J[Analytical SQL]
 ```
 
-The pipeline saves the raw response before record validation. It then converts the parallel daily lists into dictionaries containing a Python `date` and numeric measurements. Database operations share one transaction per load call. Existing city/date keys are skipped; new records are committed together.
+The pipeline saves the raw response before record validation. It then converts the parallel daily lists into dictionaries containing a Python `date` and numeric measurements. Each city is loaded into a staging table, then a stored procedure updates changed rows and inserts new ones in one transaction.
 
 ## Project structure
 
@@ -51,10 +52,11 @@ The pipeline saves the raw response before record validation. It then converts t
 │   ├── extract.py               # HTTP request, retries, JSON decoding
 │   ├── raw_storage.py           # Exclusive file creation and text reading
 │   ├── transform.py             # Record transformation and validation
-│   ├── load.py                  # SQL existence checks, inserts, transaction
+│   ├── load.py                  # Staging load and upsert procedure call
 │   └── pipeline.py              # Entry point, replay option, run logging
 ├── sql/
-│   ├── schema.sql               # Database, table, and constraints
+│   ├── schema.sql               # Database, final table, staging table
+│   ├── upsert.sql               # Upsert stored procedure
 │   └── analytics.sql            # January analytical queries
 ├── tests/
 │   ├── fixtures/cairo_week.json # Fixed response for January 1–7, 2026
@@ -100,11 +102,11 @@ Dependencies are pinned in `requirements.txt`: `requests`, `pyodbc`, and `python
 
 ### 2. Create the database and table
 
-Connect to your SQL Server in SSMS or the VS Code `mssql` extension, then execute `sql/schema.sql`.
+Connect to your SQL Server in SSMS or the VS Code `mssql` extension, then execute `sql/schema.sql` followed by `sql/upsert.sql`.
 
-The script creates `WeatherETL`, switches to it using `USE`, and creates `daily_weather`. `GO` separates client-side batches. Execute this setup once against an instance where these objects do not already exist; it is not an idempotent migration script. Do not rerun `CREATE DATABASE` or `CREATE TABLE` against existing project objects.
+`schema.sql` creates the `WeatherETL` database, `dbo.daily_weather`, and `stg.daily_weather`. `upsert.sql` creates the procedure `dbo.usp_upsert_daily_weather`. Both scripts are safe to run again and keep existing data. If you set up an earlier version of this project, run both once.
 
-The setup script explicitly creates the table at `dbo.daily_weather`.
+Columns of `dbo.daily_weather` (the staging table has the same columns):
 
 | Column | SQL type | Purpose |
 |---|---|---|
@@ -144,7 +146,7 @@ WEATHER_DB_CONNECTION="DRIVER={ODBC Driver 17 for SQL Server};SERVER=YOUR_SERVER
 .\.venv\Scripts\python.exe -m src.pipeline
 ```
 
-For each city, the pipeline chooses the dates, saves the JSON response under `data/raw/`, validates/transforms it, and loads new records.
+For each city, the pipeline chooses the dates, saves the JSON response under `data/raw/`, validates/transforms it, and upserts the records.
 
 | Situation | Start date | End date |
 |---|---|---|
@@ -201,9 +203,9 @@ The transformation rejects:
 
 Zero precipitation is valid; it is not treated as missing. Transformation failure prevents the loading step from running. A raw file may already have been saved when validation fails.
 
-For each validated record, the loader checks whether its city/date key exists. Existing keys are skipped; otherwise, values are bound to SQL `?` parameters. One commit follows the complete batch. A failure before commit triggers rollback of that transaction, while previous committed data remains. Cursors and connections are closed on normal and error paths.
+For each city, the loader clears `stg.daily_weather`, fills it with the validated records, and calls `dbo.usp_upsert_daily_weather`. The procedure updates only rows whose values changed, inserts new city/date rows, and returns both counts. It uses `TRY/CATCH` and one transaction, so an error leaves the final table as it was before that city.
 
-Repeated loading does **not** update existing measurements, even if the API revises them. This is insert-and-skip behavior, not synchronization or an upsert. The MVP supports one pipeline process at a time; concurrent check-then-insert runs can race, although the primary key still prevents duplicate storage.
+Repeated loading adds no duplicate rows. Because each run re-reads the last seven days, recent API revisions are picked up; use `--start-date` to refresh older dates. Run one pipeline process at a time, because all cities share the staging table.
 
 ## Logs and errors
 
@@ -211,13 +213,11 @@ Pipeline logs go to the terminal and append to `logs/pipeline.log`. They include
 
 Raw filename timestamps use UTC (`Z`). Logging timestamps use the execution machine's local time by default, so these displayed times can differ.
 
-Lines from a real run on 2026-12-24, when nine cities were already loaded and Sharm El Sheikh was new:
+Lines from a real run on 2026-12-24, when all ten cities were already loaded:
 
 ```text
 City started: city=cairo, last_loaded=2026-12-17, start=2026-12-10, end=2026-12-17
-City started: city=sharm_el_sheikh, last_loaded=None, start=2021-01-01, end=2026-12-17
-Summary: city=cairo, inserted=0, skipped=8
-Summary: city=sharm_el_sheikh, inserted=2177, skipped=0
+Summary: city=cairo, received=8, inserted=0, updated=0
 Pipeline finished: succeeded=10, failed=0 []
 ```
 
@@ -236,7 +236,7 @@ The four persistent tests cover a valid week (row count and a mapped measurement
 Additional checks were performed during development, but are not a persistent integration-test suite:
 
 - Compared every January SQL date and measurement with the saved monthly response: all 31 records matched.
-- Repeated runs skipped all existing records.
+- Ran the pipeline twice in a row: neither run added a row.
 - Used a unique temporary test city to verify first load, overlapping periods, and repeated-load counters.
 - Forced a mid-batch CHECK failure and verified rollback left no new partial batch; removed temporary test rows afterward.
 - Verified connection-failure logging through simulation and a missing-file pipeline run exiting with code `1`.
@@ -284,6 +284,6 @@ These results describe the preserved development data; a later source revision m
 
 Core learning topics include HTTP/JSON, paths, functions and modules, data contracts, automated tests, ODBC connectivity, parameterized SQL, transactions, idempotency, logging, and analytical SQL.
 
-Potential extensions include extracting validation helpers after expanding tests, updated-record handling, scheduling, and a persistent database integration-test suite. They are outside the current MVP.
+Potential extensions include extracting validation helpers after expanding tests, scheduling, and a persistent database integration-test suite. They are outside the current MVP.
 
 Data attribution: weather data provided by [Open-Meteo](https://open-meteo.com/) using ERA5 reanalysis. Review the provider's [data sources and usage terms](https://open-meteo.com/en/docs/historical-weather-api) before redistributing or using the service beyond this learning project.

@@ -69,8 +69,8 @@ def run_all_cities(start_date=None, end_date=None):
             failed.append(code)
 
     for code, result in results.items():
-        logger.info("Summary: city=%s, inserted=%s, skipped=%s",
-                    code, result["inserted"], result["skipped"])
+        logger.info("Summary: city=%s, received=%s, inserted=%s, updated=%s",
+                    code, result["received"], result["inserted"], result["updated"])
     logger.info("Pipeline finished: succeeded=%s, failed=%s %s",
                 len(results), len(failed), failed)
     return results, failed
@@ -99,8 +99,8 @@ def run_raw_file(raw_file, start_date=None, end_date=None):
     data = json.loads(read_raw_json(raw_file))
     records = transform_weather_data(data, city_code, start, end)
     result = load_weather_records(records, connection_string)
-    logger.info("Replay completed: inserted=%s, skipped=%s",
-                result["inserted"], result["skipped"])
+    logger.info("Replay completed: received=%s, inserted=%s, updated=%s",
+                result["received"], result["inserted"], result["updated"])
     return result
 
 def parse_args(argv=None):
