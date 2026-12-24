@@ -8,6 +8,18 @@ from src.config import WEATHER_PARAMS
 from src.raw_storage import read_raw_json
 import logging 
 logger = logging.getLogger(__name__)
+
+def get_last_loaded_dates(connection_string):
+    """Return {city_code: newest weather_date} for every city already in the table."""
+    connection = pyodbc.connect(connection_string, timeout=10)
+    try:
+        rows = connection.cursor().execute(
+            "SELECT city_code, MAX(weather_date) FROM dbo.daily_weather GROUP BY city_code;"
+        ).fetchall()
+        return {city_code: last_date for city_code, last_date in rows}
+    finally:
+        connection.close()
+
 def load_weather_records(records, connection_string):
     sql = """
     INSERT INTO dbo.daily_weather ( city_code, weather_date, temperature_max_c, temperature_min_c, precipitation_mm ) VALUES (?, ?, ?, ?, ?);
