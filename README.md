@@ -1,6 +1,6 @@
 # Weather ETL Pipeline
 
-A guided Python and SQL Server learning project that extracts historical weather for Cairo, preserves the source JSON, validates and transforms daily measurements, and loads them into a relational table for analysis.
+A guided Python and SQL Server learning project that extracts historical weather for ten Egyptian cities, loads only the dates it needs, preserves the source JSON, validates and transforms daily measurements, and loads them into a relational table for analysis.
 
 The implementation uses small functions and a manual batch entry point. It does not require Docker, cloud services, pandas, or an orchestration platform.
 
@@ -9,10 +9,10 @@ Repository: [abdelrahman20044/weather-etl-pipeline](https://github.com/abdelrahm
 ## Data and scope
 
 - Source: [Open-Meteo Historical Weather API](https://open-meteo.com/en/docs/historical-weather-api).
-- Requested location: Cairo, latitude `30.0444`, longitude `31.2357`.
+- Cities: Cairo, Alexandria, Marsa Matruh, Port Said, Suez, Asyut, Luxor, Aswan, Hurghada, and Sharm El Sheikh. Codes, regions, and coordinates are in `CITIES` in `src/config.py`.
 - Reanalysis model: `era5`.
 - Time zone: `Africa/Cairo`.
-- Current configured period: January 1–31, 2026, inclusive.
+- Period: from January 1, 2021 up to seven days before today.
 - Measurements: daily maximum/minimum temperature in Celsius and total precipitation in millimeters.
 - Table grain: one record per city per local weather date.
 
@@ -40,15 +40,15 @@ The pipeline saves the raw response before record validation. It then converts t
 ```text
 .
 ├── README.md
-├── ROADMAP.md
 ├── requirements.txt
 ├── .gitignore
 ├── .env.example                 # Shareable connection configuration template
 ├── .env                         # Local configuration; excluded from Git
 ├── src/
 │   ├── __init__.py
-│   ├── config.py                # API URL and request parameters
-│   ├── extract.py               # HTTP request and JSON decoding
+│   ├── config.py                # City list, date rules, API settings
+│   ├── dates.py                 # Start and end dates for each city
+│   ├── extract.py               # HTTP request, retries, JSON decoding
 │   ├── raw_storage.py           # Exclusive file creation and text reading
 │   ├── transform.py             # Record transformation and validation
 │   ├── load.py                  # SQL existence checks, inserts, transaction
@@ -132,16 +132,9 @@ WEATHER_DB_CONNECTION="DRIVER={ODBC Driver 17 for SQL Server};SERVER=YOUR_SERVER
 
 `python-dotenv` loads this file on pipeline startup. An existing environment variable takes precedence over the file. A missing or blank setting stops execution. `.env` is excluded from Git; do not commit local connection credentials.
 
-### 4. Review the API period
+### 4. Review the cities and date rules
 
-Edit `WEATHER_PARAMS` in `src/config.py`. The current January run uses:
-
-```python
-"start_date": "2026-01-01",
-"end_date": "2026-01-31",
-```
-
-Keep `timezone="Africa/Cairo"`, `models="era5"`, and the requested daily variables for the current city and schema. City code and filenames are currently fixed to `cairo` in the pipeline; changing coordinates alone does not configure another city correctly.
+`src/config.py` holds the `CITIES` list and the date rules. To add a city, add one entry with a unique code; the next run loads its full history. Choose a city in a different ERA5 grid cell (about 0.25 degrees), otherwise it returns the same numbers as its neighbour.
 
 ## Run
 
@@ -151,10 +144,24 @@ Keep `timezone="Africa/Cairo"`, `models="era5"`, and the requested daily variabl
 .\.venv\Scripts\python.exe -m src.pipeline
 ```
 
-The pipeline requests the configured period, saves JSON text under `data/raw/`, validates/transforms it, and loads new records. Filenames contain the city, requested dates, and a UTC extraction timestamp with microseconds:
+For each city, the pipeline chooses the dates, saves the JSON response under `data/raw/`, validates/transforms it, and loads new records.
+
+| Situation | Start date | End date |
+|---|---|---|
+| City with no rows yet | 2021-01-01 | Today minus 7 days |
+| City already loaded | Its last loaded date minus 7 days | Today minus 7 days |
+| `--start-date` / `--end-date` given | Your value, for every city | Your value, for every city |
+
+Load a specific period, for example to backfill older dates (a loaded city only moves forward by itself):
+
+```powershell
+.\.venv\Scripts\python.exe -m src.pipeline --start-date 2021-01-01 --end-date 2025-12-31
+```
+
+If one city fails, the error is logged, the other cities continue, and the exit code is `1`. Filenames contain the city, requested dates, and a UTC extraction timestamp with microseconds:
 
 ```text
-cairo_2026-01-01_2026-01-31_20261020T232400509159Z.json
+cairo_2026-12-10_2026-12-17_20261224T161029128000Z.json
 ```
 
 Raw storage uses exclusive creation mode `x`: an existing filename raises an error instead of being overwritten. Files contain the decoded response text written in UTF-8, not a packet-level HTTP capture.
@@ -167,7 +174,11 @@ Raw storage uses exclusive creation mode `x`: an existing filename raises an err
 
 Replace the example filename with an existing raw file. Replay reads and parses that file, makes no API request, and does not save another raw copy. Relative input paths are resolved from the current working directory.
 
-**The configured dates must match the file's coverage.** To replay `tests/fixtures/cairo_week.json`, first set `end_date` to `2026-01-07` in `src/config.py`; restore it to `2026-01-31` for monthly runs. Unit tests use their own explicit weekly dates and do not require this configuration change.
+The city and dates are read from the pipeline's own filenames. A file with any other name is treated as Cairo for January 1–31, 2026, so pass the dates it covers when they differ:
+
+```powershell
+.\.venv\Scripts\python.exe -m src.pipeline --raw-file tests/fixtures/cairo_week.json --end-date 2026-01-07
+```
 
 ### Show command help
 
@@ -200,16 +211,17 @@ Pipeline logs go to the terminal and append to `logs/pipeline.log`. They include
 
 Raw filename timestamps use UTC (`Z`). Logging timestamps use the execution machine's local time by default, so these displayed times can differ.
 
-Example from verified January runs:
+Lines from a real run on 2026-12-24, when nine cities were already loaded and Sharm El Sheikh was new:
 
 ```text
-Pipeline completed: inserted=24, skipped=7, raw_file=...json
-Pipeline completed: inserted=0, skipped=31, raw_file=...json
+City started: city=cairo, last_loaded=2026-12-17, start=2026-12-10, end=2026-12-17
+City started: city=sharm_el_sheikh, last_loaded=None, start=2021-01-01, end=2026-12-17
+Summary: city=cairo, inserted=0, skipped=8
+Summary: city=sharm_el_sheikh, inserted=2177, skipped=0
+Pipeline finished: succeeded=10, failed=0 []
 ```
 
-The first example assumes the initial seven days already existed. An empty table should instead insert all 31 days. Run-specific timestamps and paths vary.
-
-Runtime exceptions inside the pipeline execution boundary are logged with a traceback and exit code `1`; successful execution exits with `0`. HTTP requests use a timeout and `raise_for_status()`. There is no application-level retry policy. Logs are local diagnostic files and may contain detailed server error messages; review them before sharing.
+Runtime exceptions inside the pipeline execution boundary are logged with a traceback and exit code `1`; successful execution exits with `0`. HTTP requests use a timeout and `raise_for_status()`. Temporary API failures are retried up to 3 times (after 2, 4, and 8 seconds, or 60 seconds when rate limited). Other 4xx responses are not retried. Logs are local diagnostic files and may contain detailed server error messages; review them before sharing.
 
 ## Tests and verification
 
@@ -263,15 +275,15 @@ These results describe the preserved development data; a later source revision m
 | `WEATHER_DB_CONNECTION is required` | Confirm `.env` is in the project root and the setting is nonblank. |
 | Driver not found | Confirm the installed ODBC driver name and architecture match the connection configuration. |
 | Login/server connection failure | Check SQL Server is running, the server name matches your SQL client, and the process's Windows identity has access. |
-| HTTP timeout or certificate failure | Check connectivity and certificate trust; do not disable certificate verification to bypass the problem. |
+| HTTP timeout or certificate failure | Check connectivity and certificate trust. The pipeline also trusts the Windows certificate store, which covers antivirus HTTPS scanning; do not disable certificate verification to bypass the problem. |
 | `FileExistsError` during raw saving | The destination already exists; preserve it and use a new filename. |
-| Replay rejects missing days | Match the configured start/end dates to the saved file's coverage. |
+| Replay rejects missing days | Pass `--start-date` and `--end-date` that match the saved file's coverage. |
 | Missing file or malformed JSON | Verify the path and use a complete JSON response. |
 
 ## Learning and future work
 
-`ROADMAP.md` records the guided stages and verification evidence. Core learning topics include HTTP/JSON, paths, functions and modules, data contracts, automated tests, ODBC connectivity, parameterized SQL, transactions, idempotency, logging, and analytical SQL.
+Core learning topics include HTTP/JSON, paths, functions and modules, data contracts, automated tests, ODBC connectivity, parameterized SQL, transactions, idempotency, logging, and analytical SQL.
 
-Potential extensions include extracting validation helpers after expanding tests, configurable cities/dates, updated-record handling, retries, scheduling, and a persistent database integration-test suite. They are outside the current MVP.
+Potential extensions include extracting validation helpers after expanding tests, updated-record handling, scheduling, and a persistent database integration-test suite. They are outside the current MVP.
 
 Data attribution: weather data provided by [Open-Meteo](https://open-meteo.com/) using ERA5 reanalysis. Review the provider's [data sources and usage terms](https://open-meteo.com/en/docs/historical-weather-api) before redistributing or using the service beyond this learning project.
