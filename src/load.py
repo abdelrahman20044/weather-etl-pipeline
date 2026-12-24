@@ -1,6 +1,7 @@
 import pyodbc
 import json
 import os
+from contextlib import contextmanager
 from pathlib import Path
 from dotenv import load_dotenv
 from src.transform import transform_weather_data
@@ -53,6 +54,53 @@ def load_weather_records(records, connection_string):
     logger.info("Loading completed: received=%s, inserted=%s, updated=%s",
                 result["received"], result["inserted"], result["updated"])
     return result
+
+def call_procedure(connection_string, sql, *params):
+    """Run one procedure in its own connection and return its first row, if any."""
+    connection = pyodbc.connect(connection_string, timeout=10, autocommit=True)
+    try:
+        cursor = connection.cursor().execute(sql, *params)
+        return cursor.fetchone() if cursor.description else None
+    finally:
+        connection.close()
+
+@contextmanager
+def logged_run(connection_string, city_code, start_date, end_date):
+    """Record one city load in dbo.pipeline_run, whether it succeeds or fails.
+
+    The caller puts received, inserted and updated in the yielded dictionary.
+    """
+    run_id = call_procedure(
+        connection_string, "EXEC dbo.usp_start_pipeline_run ?, ?, ?;",
+        city_code, start_date, end_date).run_id
+    counts = {}
+
+    def finish(status, error=None):
+        call_procedure(
+            connection_string, "EXEC dbo.usp_finish_pipeline_run ?, ?, ?, ?, ?, ?;",
+            run_id, status, counts.get("received"), counts.get("inserted"),
+            counts.get("updated"), error)
+
+    try:
+        yield counts
+    except Exception as error:
+        try:
+            finish("failed", f"{type(error).__name__}: {error}"[:4000])
+        except pyodbc.Error:
+            logger.exception("Could not record the failure of run_id=%s", run_id)
+        raise
+    finish("success")
+
+def run_quality_check(connection_string):
+    """Run the quality check procedure; raises pyodbc.Error if a check fails."""
+    connection = pyodbc.connect(connection_string, timeout=10, autocommit=True)
+    try:
+        cursor = connection.cursor().execute("EXEC dbo.usp_check_daily_weather;")
+        for row in cursor.fetchall():
+            logger.info("Quality check: %s=%s (%s)", row.check_name, row.problem_count, row.result)
+        cursor.nextset()  # The procedure's error arrives after its result rows.
+    finally:
+        connection.close()
 
 if __name__ == "__main__":
     

@@ -31,7 +31,8 @@ flowchart LR
     E --> H[stg.daily_weather]
     H --> K[Upsert procedure]
     K --> I[dbo.daily_weather]
-    I --> J[Analytical SQL]
+    I --> Q[Quality check]
+    I --> J[Views and analytical SQL]
 ```
 
 The pipeline saves the raw response before record validation. It then converts the parallel daily lists into dictionaries containing a Python `date` and numeric measurements. Each city is loaded into a staging table, then a stored procedure updates changed rows and inserts new ones in one transaction.
@@ -57,6 +58,9 @@ The pipeline saves the raw response before record validation. It then converts t
 ├── sql/
 │   ├── schema.sql               # Database, final table, staging table
 │   ├── upsert.sql               # Upsert stored procedure
+│   ├── pipeline_run.sql         # Run log table and its procedures
+│   ├── quality_check.sql        # Quality check procedure
+│   ├── views.sql                # Monthly, ranking, and rolling-average views
 │   └── analytics.sql            # January analytical queries
 ├── tests/
 │   ├── fixtures/cairo_week.json # Fixed response for January 1–7, 2026
@@ -102,9 +106,9 @@ Dependencies are pinned in `requirements.txt`: `requests`, `pyodbc`, and `python
 
 ### 2. Create the database and table
 
-Connect to your SQL Server in SSMS or the VS Code `mssql` extension, then execute `sql/schema.sql` followed by `sql/upsert.sql`.
+Connect to your SQL Server in SSMS or the VS Code `mssql` extension, then execute these scripts in order: `sql/schema.sql`, `sql/upsert.sql`, `sql/pipeline_run.sql`, `sql/quality_check.sql`, and `sql/views.sql`.
 
-`schema.sql` creates the `WeatherETL` database, `dbo.daily_weather`, and `stg.daily_weather`. `upsert.sql` creates the procedure `dbo.usp_upsert_daily_weather`. Both scripts are safe to run again and keep existing data. If you set up an earlier version of this project, run both once.
+`schema.sql` creates the `WeatherETL` database, `dbo.daily_weather`, and `stg.daily_weather`. `upsert.sql` creates the procedure `dbo.usp_upsert_daily_weather`. The other three create the run log, the quality check, and the analysis views. All scripts are safe to run again and keep existing data. If you set up an earlier version of this project, run all of them once.
 
 Columns of `dbo.daily_weather` (the staging table has the same columns):
 
@@ -207,6 +211,12 @@ For each city, the loader clears `stg.daily_weather`, fills it with the validate
 
 Repeated loading adds no duplicate rows. Because each run re-reads the last seven days, recent API revisions are picked up; use `--start-date` to refresh older dates. Run one pipeline process at a time, because all cities share the staging table.
 
+After all cities finish, the pipeline runs `dbo.usp_check_daily_weather`. It fails, and the pipeline exits with code `1`, if it finds duplicate city/date rows, NULL values, a minimum above the maximum, or missing days. Every city must cover the full date range found in the table. A `--raw-file` replay does not run this check. To run it yourself:
+
+```sql
+EXEC dbo.usp_check_daily_weather;
+```
+
 ## Logs and errors
 
 Pipeline logs go to the terminal and append to `logs/pipeline.log`. They include the period, source, raw path, transformation count, loading counters, and success or failure. Importing modules alone does not configure logging or start the pipeline.
@@ -220,6 +230,8 @@ City started: city=cairo, last_loaded=2026-12-17, start=2026-12-10, end=2026-12-
 Summary: city=cairo, received=8, inserted=0, updated=0
 Pipeline finished: succeeded=10, failed=0 []
 ```
+
+Each city load is also recorded in `dbo.pipeline_run` with its dates, status, counts, and error message. The log is written outside the upsert transaction, so failure rows remain after a rollback. A row still marked `running` after the pipeline stops means the process was interrupted.
 
 Runtime exceptions inside the pipeline execution boundary are logged with a traceback and exit code `1`; successful execution exits with `0`. HTTP requests use a timeout and `raise_for_status()`. Temporary API failures are retried up to 3 times (after 2, 4, and 8 seconds, or 60 seconds when rate limited). Other 4xx responses are not retried. Logs are local diagnostic files and may contain detailed server error messages; review them before sharing.
 
@@ -244,6 +256,12 @@ Additional checks were performed during development, but are not a persistent in
 Setup was also verified in a newly created Python virtual environment with dependencies installed from `requirements.txt`, and a new temporary database on the existing SQL Server instance. The schema created the table, a saved monthly response inserted 31 records, replay skipped all 31, and all analytical queries executed. The temporary database was removed afterward. A different computer still needs its own SQL Server, driver, permissions, and `.env` configuration; that separate-machine installation has not been tested.
 
 ## SQL analysis
+
+| View | Contents |
+|---|---|
+| `dbo.vw_monthly_weather` | Monthly averages and total precipitation per city; `days_count` shows incomplete months |
+| `dbo.vw_monthly_city_ranking` | Cities ranked each month by average daily maximum; 1 is the hottest |
+| `dbo.vw_rolling_7_day_average` | 7-day rolling averages per city; NULL for a city's first six days |
 
 Connect your SQL client to `WeatherETL` and run `sql/analytics.sql`. It contains:
 

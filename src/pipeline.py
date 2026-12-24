@@ -12,7 +12,8 @@ from src.dates import resolve_period
 from src.extract import fetch_with_retry
 from src.raw_storage import save_raw_json, read_raw_json
 from src.transform import transform_weather_data
-from src.load import get_last_loaded_dates, load_weather_records
+from src.load import (
+    get_last_loaded_dates, load_weather_records, logged_run, run_quality_check)
 
 logger = logging.getLogger(__name__)
 project_root = Path(__file__).resolve().parent.parent
@@ -44,13 +45,21 @@ def extract_city(city, start, end):
     return data
 
 def run_city(city, last_loaded, connection_string, start_date=None, end_date=None):
-    start, end = resolve_period(last_loaded, start_date, end_date)
+    code = city["code"]
+    try:
+        start, end = resolve_period(last_loaded, start_date, end_date)
+    except ValueError:
+        with logged_run(connection_string, code, start_date, end_date):
+            raise
     start, end = start.isoformat(), end.isoformat()
     logger.info("City started: city=%s, last_loaded=%s, start=%s, end=%s",
-                city["code"], last_loaded, start, end)
-    data = extract_city(city, start, end)
-    records = transform_weather_data(data, city["code"], start, end)
-    return load_weather_records(records, connection_string)
+                code, last_loaded, start, end)
+    with logged_run(connection_string, code, start, end) as run:
+        data = extract_city(city, start, end)
+        records = transform_weather_data(data, code, start, end)
+        run["received"] = len(records)
+        run.update(load_weather_records(records, connection_string))
+    return run
 
 def run_all_cities(start_date=None, end_date=None):
     """Run every configured city. Return (results, failed city codes)."""
@@ -73,6 +82,7 @@ def run_all_cities(start_date=None, end_date=None):
                     code, result["received"], result["inserted"], result["updated"])
     logger.info("Pipeline finished: succeeded=%s, failed=%s %s",
                 len(results), len(failed), failed)
+    run_quality_check(connection_string)
     return results, failed
 
 def run_raw_file(raw_file, start_date=None, end_date=None):
@@ -96,9 +106,11 @@ def run_raw_file(raw_file, start_date=None, end_date=None):
     logger.info("Replay started: city=%s, start=%s, end=%s, file=%s",
                 city_code, start, end, raw_file.resolve())
     connection_string = get_connection_string()
-    data = json.loads(read_raw_json(raw_file))
-    records = transform_weather_data(data, city_code, start, end)
-    result = load_weather_records(records, connection_string)
+    with logged_run(connection_string, city_code, start, end) as result:
+        data = json.loads(read_raw_json(raw_file))
+        records = transform_weather_data(data, city_code, start, end)
+        result["received"] = len(records)
+        result.update(load_weather_records(records, connection_string))
     logger.info("Replay completed: received=%s, inserted=%s, updated=%s",
                 result["received"], result["inserted"], result["updated"])
     return result
