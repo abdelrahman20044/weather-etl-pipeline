@@ -265,7 +265,7 @@ Verified development-database results:
 | Average daily maximum | 21.548387 °C |
 | Total precipitation | 0.10 mm |
 
-These results describe the preserved development data; a later source revision may differ. Rerunning the loader skips previously stored keys rather than replacing them.
+These results describe the preserved development data; a later source revision may differ. Loading these dates again updates any values the source has revised.
 
 ## Troubleshooting
 
