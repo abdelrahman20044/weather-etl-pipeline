@@ -1,8 +1,8 @@
 # Weather ETL Pipeline
 
-A guided Python and SQL Server learning project that extracts historical weather for ten Egyptian cities, loads only the dates it needs, preserves the source JSON, validates and transforms daily measurements, and loads them into a relational table for analysis.
+An incremental ETL pipeline for 10 Egyptian cities, built with Python and SQL Server. It extracts historical weather, loads only the dates it needs, preserves the source JSON, validates and transforms daily measurements, and loads them into a relational table for analysis.
 
-The implementation uses small functions and a manual batch entry point. It does not require Docker, cloud services, pandas, or an orchestration platform.
+The implementation uses small functions and a manual batch entry point.
 
 Repository: [abdelrahman20044/weather-etl-pipeline](https://github.com/abdelrahman20044/weather-etl-pipeline).
 
