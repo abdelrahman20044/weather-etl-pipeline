@@ -2,7 +2,7 @@
 
 An incremental ETL pipeline for 10 Egyptian cities, built with Python and SQL Server. It extracts historical weather, loads only the dates it needs, preserves the source JSON, validates and transforms daily measurements, and loads them into a relational table for analysis.
 
-The implementation uses small functions and a manual batch entry point.
+One command runs the whole pipeline.
 
 Repository: [abdelrahman20044/weather-etl-pipeline](https://github.com/abdelrahman20044/weather-etl-pipeline).
 
@@ -388,10 +388,8 @@ Loading these dates again updates any values the source has revised.
 | Replay rejects missing days | Pass `--start-date` and `--end-date` that match the saved file's coverage. |
 | Missing file or malformed JSON | Verify the path and use a complete JSON response. |
 
-## Learning and future work
+## Future work
 
-Core learning topics include HTTP/JSON, paths, functions and modules, data contracts, automated tests, ODBC connectivity, parameterized SQL, transactions, idempotency, logging, and analytical SQL.
+Possible next steps are scheduled daily runs and automated tests against a real SQL Server.
 
-Potential extensions include extracting validation helpers after expanding tests, scheduling, and a persistent database integration-test suite. They are outside the current MVP.
-
-Data attribution: weather data provided by [Open-Meteo](https://open-meteo.com/) using ERA5 reanalysis. Review the provider's [data sources and usage terms](https://open-meteo.com/en/docs/historical-weather-api) before redistributing or using the service beyond this learning project.
+Data attribution: weather data provided by [Open-Meteo](https://open-meteo.com/) using ERA5 reanalysis. Review the provider's [data sources and usage terms](https://open-meteo.com/en/docs/historical-weather-api) before redistributing or using the service in your own work.

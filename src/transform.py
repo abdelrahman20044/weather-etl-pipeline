@@ -1,15 +1,8 @@
-from src.raw_storage import read_raw_json
-from pathlib import Path
-import json
 from datetime import date
 from math import isfinite
-from src.config import WEATHER_PARAMS
 
-project_root = Path(__file__).resolve().parent.parent
-fixture_path = project_root / "tests" / "fixtures" / "cairo_week.json"
-
-#print(data)
-def transform_weather_data(data, city_code, start_date, end_date):    
+def transform_weather_data(data, city_code, start_date, end_date):
+    """Validate one API response and return one record per day."""
     if not isinstance(city_code, str) or not city_code.strip():
         raise ValueError("City code must be a non-empty string")
     
@@ -116,28 +109,4 @@ def transform_weather_data(data, city_code, start_date, end_date):
     if len(seen_dates) != expected_count:
         raise ValueError("Daily data does not cover every date in the requested period")
 
-    return dailyList 
-        
-if __name__ == "__main__":
-    data = json.loads(read_raw_json(fixture_path))
-    transformed = transform_weather_data(  data, "cairo" ,  WEATHER_PARAMS["start_date"], WEATHER_PARAMS["end_date"], )  
-    print(transformed)
-    print(type(transformed[0]["weather_date"]))
-    
-    
-  #  print(json.dumps(transformed, indent=4, ensure_ascii=False)) 
-
-
-
-# Validate the input types, requested period, units, and required daily lists.
-# For each day:
-#   1. Parse the date and reject out-of-range or duplicate dates.
-#   2. Validate the three measurements at the same index.
-#   3. Ensure minimum temperature does not exceed maximum temperature.
-#   4. Append one record containing that day's date and measurements.
-# Verify that every date in the requested period is present, then return the records.
-
-
-        
-    
-
+    return dailyList
