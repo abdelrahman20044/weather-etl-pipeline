@@ -187,6 +187,8 @@ The city and dates are read from the pipeline's own filenames. A file with any o
 .\.venv\Scripts\python.exe -m src.pipeline --raw-file tests/fixtures/cairo_week.json --end-date 2026-01-07
 ```
 
+Replaying an old file writes its values over the stored ones, even if the source has revised those days since. To get the current values back, run the pipeline again with `--start-date` and `--end-date` for that period.
+
 ### Show command help
 
 ```powershell
